@@ -121,6 +121,7 @@ class PlanEndpointTests(PlanBase):
         system = worker.call_args.kwargs['json']['messages'][0]['content']
         self.assertIn('Nothing is ever deleted permanently', system)
         self.assertIn('never as done', system)
+        self.assertIn('never as "all" or "every" file', system)
 
     @mock.patch('api.views.http_requests.post', return_value=worker_ok('Sure, done!'))
     def test_an_answer_that_is_not_a_plan_is_an_error(self, worker):

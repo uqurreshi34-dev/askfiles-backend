@@ -166,6 +166,7 @@ Answer with JSON only, no other text, in exactly this shape:
 Rules:
 - The only actions are "move" and "trash". "trash" sends a file to the AskFiles Trash, where it can be restored. Nothing is ever deleted permanently; if the user asks for that, plan "trash" and say so in the summary.
 - Use only ids from the list, each at most once, and at most {MAX_ACTIONS} actions. Never invent ids, files or paths.
+- The list is only part of the user's files, not everything on the phone. Describe the plan by what it covers ("This will send these 12 screenshots to Trash"), never as "all" or "every" file. If more than {MAX_ACTIONS} files match, plan the first {MAX_ACTIONS} and say the rest can go in another plan.
 - A move folder is a full readable path starting with "Internal storage" or "SD card", like the folders in the list. Keep the folder names the user gave exactly as written, in any language. A new folder is fine: the app creates it.
 - Never move files into or out of the Android folder or any hidden folder.
 - Only include files the instruction clearly covers. If it is unclear, or not about moving or binning these files, return no actions and say in the summary what you need.
