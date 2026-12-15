@@ -1,9 +1,14 @@
-"""Ask AI's model, with failover, the same order as JARVIS.
+"""Ask AI's model, with failover.
 
-1. Groq, through the Cloudflare Worker at WORKER_URL (the Worker holds the
+Default order (LLM_ORDER on Render can change it, e.g. 'groq,gemini'):
+1. DeepSeek, paid per use but cheap, and the most reliable at following the
+   plan format (DEEPSEEK_API_KEY).
+2. Groq, through the Cloudflare Worker at WORKER_URL (the Worker holds the
    Groq key, so it never sits on Render).
-2. Gemini, Google's OpenAI-compatible endpoint (GEMINI_API_KEY).
-3. DeepSeek, paid per use, the last resort (DEEPSEEK_API_KEY).
+3. Gemini, Google's OpenAI-compatible endpoint (GEMINI_API_KEY).
+
+LLM_ORDER is also how each provider can be tried on its own: set it to one
+name, ask, and read Render's log.
 
 A provider with no URL or key set is skipped. A provider that reports it is
 rate limited or out of credit rests for 15 minutes, so every request does not
@@ -28,7 +33,21 @@ _MIN_SECONDS_LEFT = 6
 _resting_until = {}
 
 
+_DEFAULT_ORDER = ('deepseek', 'groq', 'gemini')
+
+
+def _order():
+    names = [n.strip().lower() for n in (os.getenv('LLM_ORDER') or '').split(',') if n.strip()]
+    known = [n for n in dict.fromkeys(names) if n in _DEFAULT_ORDER]
+    return known or list(_DEFAULT_ORDER)
+
+
 def _providers():
+    by_name = {p['name']: p for p in _all_providers()}
+    return [by_name[n] for n in _order()]
+
+
+def _all_providers():
     return [
         {
             'name': 'groq',
@@ -71,8 +90,12 @@ def _post(provider, body, timeout):
     return requests.post(provider['url'], json=body, headers=headers, timeout=timeout)
 
 
-def complete(messages, max_tokens=4096, temperature=0.3):
-    """The first provider's reply text, and which provider gave it."""
+def complete(messages, max_tokens=4096, temperature=0.3, json_mode=False):
+    """The first provider's reply text, and which provider gave it.
+
+    json_mode asks for a JSON object (all three support it); a provider that
+    refuses the option is asked again without it.
+    """
     started = time.monotonic()
     tried = []
 
@@ -98,13 +121,16 @@ def complete(messages, max_tokens=4096, temperature=0.3):
             'temperature': temperature,
             **provider.get('extra', {}),
         }
+        if json_mode:
+            body['response_format'] = {'type': 'json_object'}
 
         try:
             response = _post(provider, body, timeout)
 
-            if response.status_code == 400 and 'reasoning_effort' in body:
-                # Only a speed-up; a model that refuses it is asked again without.
-                body.pop('reasoning_effort')
+            if response.status_code == 400 and ('reasoning_effort' in body or 'response_format' in body):
+                # Both are only helpers; a model that refuses them is asked again without.
+                body.pop('reasoning_effort', None)
+                body.pop('response_format', None)
                 response = _post(provider, body, timeout)
 
             if response.status_code != 200:

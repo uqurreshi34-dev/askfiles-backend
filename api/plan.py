@@ -237,7 +237,7 @@ def ask_ai_plan(request):
     ]
 
     try:
-        raw, provider = llm.complete(messages, max_tokens=4096, temperature=0)
+        raw, provider = llm.complete(messages, max_tokens=4096, temperature=0, json_mode=True)
     except llm.NoModelAvailable as e:
         print(f'ask-ai plan: no model answered ({e})')
         return Response({'error': 'AI unavailable. Try again.'}, status=500)
@@ -246,7 +246,7 @@ def ask_ai_plan(request):
     if plan is None:
         print(f'ask-ai plan: {provider} answered without a usable plan')
         return Response({'error': 'AI unavailable. Try again.'}, status=502)
-    if dropped:
-        print(f'ask-ai plan: dropped {dropped} unsafe or invalid action(s) from {provider}')
+    # Counts only: file names never go into the server log.
+    print(f"ask-ai plan: {provider} offered {len(files)} files, planned {len(plan['actions'])}, dropped {dropped}")
 
     return Response({'plan': plan, 'dropped': dropped})

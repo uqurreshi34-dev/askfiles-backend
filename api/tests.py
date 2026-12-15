@@ -237,58 +237,61 @@ class PlanCapabilityPromptTests(AskAiTests):
 
 
 class FailoverTests(AskAiTests):
-    """Groq (Worker) first, then Gemini, then DeepSeek, as JARVIS."""
+    """DeepSeek first, then Groq (Worker), then Gemini; LLM_ORDER can change it."""
 
     def setUp(self):
         super().setUp()
         env = mock.patch.dict(os.environ, {'GEMINI_API_KEY': 'g-key', 'DEEPSEEK_API_KEY': 'd-key'})
         env.start()
         self.addCleanup(env.stop)
+        os.environ.pop('LLM_ORDER', None)
 
     def urls(self, post):
         return [c.args[0] for c in post.call_args_list]
 
     @mock.patch('api.views.http_requests.post')
-    def test_groq_answers_first_and_others_are_not_called(self, post):
-        post.return_value = worker_ok('from groq')
-        response = self.post()
-        self.assertEqual(response.data, {'answer': 'from groq'})
-        self.assertEqual(self.urls(post), ['https://worker.test'])
-        # Low effort, so a reasoning model leaves tokens for the answer.
-        self.assertEqual(post.call_args.kwargs['json']['reasoning_effort'], 'low')
-
-    @mock.patch('api.views.http_requests.post')
-    def test_groq_failing_falls_back_to_gemini(self, post):
-        post.side_effect = [failed(500), worker_ok('from gemini')]
-        response = self.post()
-        self.assertEqual(response.data, {'answer': 'from gemini'})
-        self.assertIn('generativelanguage.googleapis.com', self.urls(post)[1])
-        self.assertEqual(post.call_args_list[1].kwargs['headers'], {'Authorization': 'Bearer g-key'})
-
-    @mock.patch('api.views.http_requests.post')
-    def test_timeout_then_quota_reaches_deepseek_without_thinking(self, post):
-        import requests
-        post.side_effect = [requests.Timeout('slow'), failed(429, 'quota exceeded'), worker_ok('from deepseek')]
+    def test_deepseek_answers_first_and_others_are_not_called(self, post):
+        post.return_value = worker_ok('from deepseek')
         response = self.post()
         self.assertEqual(response.data, {'answer': 'from deepseek'})
-        body = post.call_args_list[2].kwargs['json']
-        self.assertIn('api.deepseek.com', self.urls(post)[2])
+        self.assertEqual(len(post.call_args_list), 1)
+        self.assertIn('api.deepseek.com', self.urls(post)[0])
+        body = post.call_args.kwargs['json']
         self.assertEqual(body['thinking'], {'type': 'disabled'})
+        self.assertEqual(post.call_args.kwargs['headers'], {'Authorization': 'Bearer d-key'})
+
+    @mock.patch('api.views.http_requests.post')
+    def test_deepseek_failing_falls_back_to_groq_with_low_effort(self, post):
+        post.side_effect = [failed(500), worker_ok('from groq')]
+        response = self.post()
+        self.assertEqual(response.data, {'answer': 'from groq'})
+        self.assertEqual(self.urls(post)[1], 'https://worker.test')
+        # Low effort, so a reasoning model leaves tokens for the answer.
+        self.assertEqual(post.call_args_list[1].kwargs['json']['reasoning_effort'], 'low')
+
+    @mock.patch('api.views.http_requests.post')
+    def test_timeout_then_quota_reaches_gemini(self, post):
+        import requests
+        post.side_effect = [requests.Timeout('slow'), failed(429, 'quota exceeded'), worker_ok('from gemini')]
+        response = self.post()
+        self.assertEqual(response.data, {'answer': 'from gemini'})
+        self.assertIn('generativelanguage.googleapis.com', self.urls(post)[2])
+        self.assertEqual(post.call_args_list[2].kwargs['headers'], {'Authorization': 'Bearer g-key'})
 
     @mock.patch('api.views.http_requests.post')
     def test_quota_refusal_rests_the_provider(self, post):
-        post.side_effect = [failed(429, 'rate limit'), worker_ok('from gemini')]
+        post.side_effect = [failed(402, 'Insufficient Balance'), worker_ok('from groq')]
         self.post()
         post.reset_mock()
-        post.side_effect = [worker_ok('from gemini again')]
+        post.side_effect = [worker_ok('from groq again')]
         response = self.post()
-        self.assertEqual(response.data, {'answer': 'from gemini again'})
-        self.assertNotIn('https://worker.test', self.urls(post))
+        self.assertEqual(response.data, {'answer': 'from groq again'})
+        self.assertFalse(any('deepseek' in u for u in self.urls(post)))
 
     @mock.patch('api.views.http_requests.post')
     def test_empty_answer_counts_as_a_failure(self, post):
-        post.side_effect = [worker_ok(''), worker_ok('from gemini')]
-        self.assertEqual(self.post().data, {'answer': 'from gemini'})
+        post.side_effect = [worker_ok(''), worker_ok('from groq')]
+        self.assertEqual(self.post().data, {'answer': 'from groq'})
 
     @mock.patch('api.views.http_requests.post')
     def test_all_failing_gives_the_same_error_the_app_already_reads(self, post):
@@ -299,7 +302,24 @@ class FailoverTests(AskAiTests):
 
     @mock.patch('api.views.http_requests.post')
     def test_missing_keys_are_skipped(self, post):
-        os.environ.pop('GEMINI_API_KEY')
-        post.side_effect = [failed(500), worker_ok('from deepseek')]
-        self.assertEqual(self.post().data, {'answer': 'from deepseek'})
+        os.environ.pop('DEEPSEEK_API_KEY')
+        post.side_effect = [failed(500), worker_ok('from gemini')]
+        self.assertEqual(self.post().data, {'answer': 'from gemini'})
         self.assertEqual(len(post.call_args_list), 2)
+
+    @mock.patch('api.views.http_requests.post')
+    def test_llm_order_picks_and_isolates_providers(self, post):
+        for name, host in [('groq', 'worker.test'), ('gemini', 'generativelanguage'), ('deepseek', 'deepseek')]:
+            post.reset_mock()
+            post.side_effect = [failed(500)]
+            with mock.patch.dict(os.environ, {'LLM_ORDER': name}):
+                self.assertEqual(self.post(ip=f'198.51.100.{len(name)}').status_code, 500)
+            self.assertEqual(len(post.call_args_list), 1, name)
+            self.assertIn(host, self.urls(post)[0])
+
+    @mock.patch('api.views.http_requests.post')
+    def test_unknown_order_names_fall_back_to_the_default(self, post):
+        post.return_value = worker_ok('ok')
+        with mock.patch.dict(os.environ, {'LLM_ORDER': 'openai, , nonsense'}):
+            self.post()
+        self.assertIn('api.deepseek.com', self.urls(post)[0])

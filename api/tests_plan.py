@@ -127,6 +127,7 @@ class PlanEndpointTests(PlanBase):
         self.assertIn('f1 | Screenshot_1.png | Internal storage/Pictures/Screenshots | 1.2 MB', user['content'])
         self.assertTrue(user['content'].endswith('Instruction: bin the apk'))
         self.assertEqual(worker.call_args.kwargs['json']['temperature'], 0)
+        self.assertEqual(worker.call_args.kwargs['json']['response_format'], {'type': 'json_object'})
 
     @mock.patch('api.views.http_requests.post', return_value=plan_reply({'summary': 's', 'actions': []}))
     def test_summary_language_follows_the_app(self, worker):
