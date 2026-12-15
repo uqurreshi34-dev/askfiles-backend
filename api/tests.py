@@ -227,6 +227,15 @@ def failed(status=500, text='upstream error'):
 
 
 @override_settings(REST_FRAMEWORK=rates())
+class PlanCapabilityPromptTests(AskAiTests):
+    @mock.patch('api.views.http_requests.post', return_value=worker_ok())
+    def test_capability_is_mentioned_only_when_the_app_says_so(self, worker):
+        self.post({'question': 'what can I clean up?', 'context': 'c'})
+        system = worker.call_args.kwargs['json']['messages'][0]['content']
+        self.assertIn('Only when that line is present', system)
+        self.assertIn('Never say you deleted, moved', system)
+
+
 class FailoverTests(AskAiTests):
     """Groq (Worker) first, then Gemini, then DeepSeek, as JARVIS."""
 
