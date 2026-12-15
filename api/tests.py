@@ -254,6 +254,8 @@ class FailoverTests(AskAiTests):
         response = self.post()
         self.assertEqual(response.data, {'answer': 'from groq'})
         self.assertEqual(self.urls(post), ['https://worker.test'])
+        # Low effort, so a reasoning model leaves tokens for the answer.
+        self.assertEqual(post.call_args.kwargs['json']['reasoning_effort'], 'low')
 
     @mock.patch('api.views.http_requests.post')
     def test_groq_failing_falls_back_to_gemini(self, post):

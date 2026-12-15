@@ -35,6 +35,9 @@ def _providers():
             'url': (os.getenv('WORKER_URL') or '').strip(),
             'key': None,  # the Worker adds it
             'model': (os.getenv('GROQ_MODEL') or 'openai/gpt-oss-20b').strip(),
+            # gpt-oss thinks at medium effort by default, and on a long plan
+            # the thinking used up every token, leaving an empty answer.
+            'extra': {'reasoning_effort': 'low'},
         },
         {
             'name': 'gemini',

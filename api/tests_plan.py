@@ -68,6 +68,24 @@ class PlanCheckTests(PlanBase):
         self.assertEqual(dropped, 7)
         self.assertEqual(plan['summary'], 'Done!')
 
+    def test_compact_shape_is_read_and_checked_the_same(self):
+        plan, dropped = check_plan(json.dumps({'summary': 's', 'trash': ['f2', 'f99'], 'move': [
+            {'folder': 'Internal storage/Pictures/Old', 'ids': ['f1', 'f2']},
+            {'folder': 'Internal storage/Android/data', 'ids': ['f3']},
+            'junk',
+        ]}), KNOWN)
+        self.assertEqual(plan['actions'], [
+            {'action': 'trash', 'id': 'f2'},
+            {'action': 'move', 'id': 'f1', 'folder': 'Internal storage/Pictures/Old'},
+        ])
+        # f99 unknown, f2 twice, the Android folder, and the junk group.
+        self.assertEqual(dropped, 4)
+
+    def test_malformed_compact_parts_are_dropped(self):
+        plan, dropped = check_plan(json.dumps({'trash': 'f1', 'move': {'folder': 'x'}}), KNOWN)
+        self.assertEqual(plan['actions'], [])
+        self.assertEqual(dropped, 2)
+
     def test_plan_size_is_capped(self):
         many = {f'f{i}': {'name': f'{i}.jpg', 'folder': 'Internal storage/DCIM', 'size': ''}
                 for i in range(MAX_ACTIONS + 20)}
