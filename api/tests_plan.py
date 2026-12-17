@@ -4,7 +4,7 @@ from unittest import mock
 from django.test import TestCase, override_settings
 
 from . import tests as base
-from .plan import MAX_ACTIONS, check_plan, clean_folder, folder_named_by_user
+from .plan import MAX_ACTIONS, check_plan, clean_folder, folder_named_by_user, intent_of
 from .tests import KEY, worker_ok
 
 FILES = [
@@ -116,7 +116,7 @@ class PlanEndpointTests(PlanBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             'plan': {'summary': 'This will move setup.apk to Trash.', 'actions': [{'action': 'trash', 'id': 'f2'}]},
-            'dropped': 0, 'guessed': 0})
+            'dropped': 0, 'guessed': 0, 'mismatched': 0})
 
     @mock.patch('api.views.http_requests.post', return_value=plan_reply({'summary': 's', 'actions': []}))
     def test_files_are_data_in_the_user_message_with_ids(self, worker):
@@ -236,7 +236,7 @@ class GuessedFolderTests(PlanBase):
             {'action': 'move', 'id': 'f2', 'folder': 'Internal storage/Download/in'},
         ]})
         plan, _ = check_plan(raw, KNOWN, 'move these into aaaa')
-        self.assertEqual(plan, {'summary': '', 'actions': [], 'guessed': 1})
+        self.assertEqual(plan, {'summary': '', 'actions': [], 'guessed': 1, 'mismatched': 0})
         ok, _ = check_plan(raw.replace('Download/in', 'aaaa'), KNOWN, 'move these into aaaa')
         self.assertEqual(len(ok['actions']), 2)
         self.assertNotIn('guessed', ok)
@@ -251,4 +251,67 @@ class GuessedFolderTests(PlanBase):
         response = PlanEndpointTests.plan(self, {
             'instruction': 'move my pictures into Adeeb', 'files': FILES, 'language': 'en'})
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {'plan': {'summary': '', 'actions': []}, 'dropped': 0, 'guessed': 1})
+        self.assertEqual(response.json(), {
+            'plan': {'summary': '', 'actions': []}, 'dropped': 0, 'guessed': 1, 'mismatched': 0})
+
+
+class ActionCheckTests(PlanBase):
+    """The action comes from the user's words, checked in code. Same cases as the app's tests."""
+
+    def test_intent_is_read_in_all_three_languages(self):
+        cases = [
+            ('Move my whatsapp videos into a folder called adeeb', 'move'),
+            ('put my screenshots in Old', 'move'),
+            ('Bin all APK files', 'trash'),
+            ('delete my old downloads', 'trash'),
+            ('Can you get rid of my WhatsApp documents?', 'trash'),
+            ('\u0627\u0646\u0642\u0644 \u0644\u0642\u0637\u0627\u062a \u0627\u0644\u0634\u0627\u0634\u0629 '
+             '\u0625\u0644\u0649 \u0645\u062c\u0644\u062f \u062a\u062c\u0631\u0628\u0629', 'move'),
+            ('\u0627\u062d\u0630\u0641 \u0645\u0644\u0641\u0627\u062a APK', 'trash'),
+            ('\u092a\u0941\u0930\u093e\u0928\u0947 \u0938\u094d\u0915\u094d\u0930\u0940\u0928\u0936\u0949\u091f '
+             'Test4 \u092b\u093c\u094b\u0932\u094d\u0921\u0930 \u092e\u0947\u0902 \u092e\u0942\u0935 \u0915\u0930\u094b', 'move'),
+            ('\u0938\u093e\u0930\u0940 APK \u092b\u093c\u093e\u0907\u0932\u0947\u0902 \u0939\u091f\u093e \u0926\u094b', 'trash'),
+            ('move the apks to the bin', 'any'),
+            ('what is taking up space', 'any'),
+        ]
+        for text, want in cases:
+            self.assertEqual(intent_of(text), want, text)
+
+    def test_a_move_answered_with_trash_is_thrown_away(self):
+        raw = json.dumps({'summary': 'This will send them to Trash.', 'trash': ['f1', 'f2']})
+        plan, _ = check_plan(raw, KNOWN, 'Move my screenshots into a folder called adeeb')
+        self.assertEqual(plan, {'summary': '', 'actions': [], 'guessed': 0, 'mismatched': 2})
+
+    def test_a_trash_answered_with_a_move_is_thrown_away(self):
+        raw = json.dumps({'summary': 's', 'move': [{'folder': 'Internal storage/apks', 'ids': ['f2']}]})
+        plan, _ = check_plan(raw, KNOWN, 'bin the apks')
+        self.assertEqual(plan['actions'], [])
+        self.assertEqual(plan['mismatched'], 1)
+
+    def test_one_wrong_action_among_right_ones_is_never_half_a_plan(self):
+        raw = json.dumps({'summary': 's', 'trash': ['f2'],
+                          'move': [{'folder': 'Internal storage/Old', 'ids': ['f1']}]})
+        plan, _ = check_plan(raw, KNOWN, 'move these into Old')
+        self.assertEqual(plan['actions'], [])
+
+    def test_words_for_both_actions_allow_nothing(self):
+        raw = json.dumps({'summary': 's', 'trash': ['f2']})
+        plan, _ = check_plan(raw, KNOWN, 'move the apks to the bin')
+        self.assertEqual(plan['actions'], [])
+        self.assertEqual(plan['mismatched'], 1)
+
+    def test_sd_card_only_for_a_file_already_on_it(self):
+        files = dict(KNOWN)
+        files['f9'] = {'name': 'song.mp3', 'folder': 'SD card/Music', 'size': '4 MB'}
+        raw = json.dumps({'summary': 's', 'move': [{'folder': 'SD card/Old', 'ids': ['f1', 'f9']}]})
+        plan, dropped = check_plan(raw, files, 'move these into Old')
+        self.assertEqual(plan['actions'], [{'action': 'move', 'id': 'f9', 'folder': 'SD card/Old'}])
+        self.assertEqual(dropped, 1)
+
+    @mock.patch('api.views.http_requests.post', return_value=plan_reply(
+        {'summary': 'This will send it to Trash.', 'trash': ['f1']}))
+    def test_endpoint_refuses_the_wrong_action(self, worker):
+        response = PlanEndpointTests.plan(self, {
+            'instruction': 'move my screenshots into Old', 'files': FILES, 'language': 'en'})
+        self.assertEqual(response.json(), {
+            'plan': {'summary': '', 'actions': []}, 'dropped': 0, 'guessed': 0, 'mismatched': 1})

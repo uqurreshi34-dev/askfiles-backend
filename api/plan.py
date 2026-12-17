@@ -15,8 +15,12 @@ What a plan can contain is decided here, not by the model:
   storage name the app uses ('Internal storage' or 'SD card'), made only of
   plain folder names: no '..', no hidden folders, no system areas.
 - every folder in a move must be one the user named as a destination, in
-  their own words (folder_named_by_user). One guessed folder and the whole
-  plan is thrown away, never half a plan. The app runs the same check.
+  their own words (folder_named_by_user), and 'SD card' only for a file that
+  is already on the SD card.
+- the action comes from the user's words (intent_of): 'move' allows only
+  moves, 'bin' only Trash, and words for both or neither allow nothing.
+- one guessed folder or one wrong action and the whole plan is thrown away,
+  never half a plan. The app runs every one of these checks again.
 
 Anything that fails a check is dropped and counted, never repaired, so a
 confused or manipulated model can only ever produce a smaller plan.
@@ -74,7 +78,8 @@ def clean_folder(value):
         return None
     rest = text[len(volume):].strip('/')
     if not rest:
-        # The root of a volume: allowed, files stay visible there.
+        # The bare top of a storage is a safe shape, but it names no folder:
+        # folder_named_by_user refuses it as a move destination.
         return volume
     parts = rest.split('/')
     if len(parts) > MAX_SEGMENTS:
@@ -188,6 +193,27 @@ def folder_named_by_user(folder, instruction):
     return True
 
 
+# Which action the user asked for, from their own words. The same words as
+# intentOf in the app's modules/aiPlan.ts: change one, change both.
+_TRASH_EN = re.compile(r'\b(bin|trash|delete|remove|get rid of|throw (?:away|out))\b', re.IGNORECASE | re.ASCII)
+_TRASH_WORDS = ['\u0627\u062d\u0630\u0641', '\u0627\u0645\u0633\u062d', '\u0623\u0632\u0644', '\u062a\u062e\u0644\u0635', '\u0627\u0631\u0645', '\u0627\u0644\u0645\u0647\u0645\u0644\u0627\u062a', '\u0921\u093f\u0932\u0940\u091f', '\u0939\u091f\u093e', '\u092e\u093f\u091f\u093e', '\u091f\u094d\u0930\u0948\u0936', '\u092b\u0947\u0902\u0915']
+_MOVE_EN = re.compile(r'\b(move|put|into (?:a |the )?folder|to (?:a |the )?folder)\b', re.IGNORECASE | re.ASCII)
+_MOVE_WORDS = ['\u0627\u0646\u0642\u0644', '\u0636\u0639', '\u092e\u0942\u0935', '\u0932\u0947 \u091c\u093e', '\u0930\u0916']
+
+
+def intent_of(instruction):
+    """'move', 'trash', or 'any' when the words say both or neither."""
+    text = instruction or ''
+    lower = text.lower()
+    trash = bool(_TRASH_EN.search(text)) or any(w in lower for w in _TRASH_WORDS)
+    move = bool(_MOVE_EN.search(text)) or any(w in lower for w in _MOVE_WORDS)
+    if trash and not move:
+        return 'trash'
+    if move and not trash:
+        return 'move'
+    return 'any'
+
+
 def _plain(text):
     """No markdown, one paragraph's worth."""
     text = re.sub(r'[*_`#]+', '', text).strip()
@@ -225,9 +251,10 @@ def _flatten(data):
 def check_plan(raw, files, instruction=None):
     """The model's answer turned into a safe plan, plus how much was dropped.
 
-    With the user's instruction, any move to a folder they did not name is a
-    guess: the plan comes back with no actions and 'guessed' set, so the app
-    tells them to name a folder instead of showing part of a plan."""
+    With the user's instruction, a move to a folder they did not name is a
+    guess ('guessed'), and an action they did not ask for is a mismatch
+    ('mismatched'). Either one and the plan comes back with no actions and
+    the counts set, so the app says why instead of showing part of a plan."""
     text = _FENCE.sub('', (raw or '').strip())
     try:
         data = json.loads(text)
@@ -240,7 +267,8 @@ def check_plan(raw, files, instruction=None):
     summary = _plain(summary) if isinstance(summary, str) else ''
     actions = _flatten(data)
 
-    safe, seen, dropped, guessed = [], set(), 0, 0
+    intent = intent_of(instruction) if instruction is not None else None
+    safe, seen, dropped, guessed, mismatched = [], set(), 0, 0, 0
     for action in actions:
         if len(safe) >= MAX_ACTIONS:
             dropped += 1
@@ -252,10 +280,18 @@ def check_plan(raw, files, instruction=None):
         if kind not in ACTIONS or not isinstance(file_id, str) or file_id not in files or file_id in seen:
             dropped += 1
             continue
+        if intent is not None and (intent == 'any' or kind != intent):
+            mismatched += 1
+            continue
         if kind == 'move':
             folder = clean_folder(action.get('folder'))
             # Moving a file to where it already is would be a no-op.
             if folder is None or folder == files[file_id]['folder']:
+                dropped += 1
+                continue
+            # 'SD card' cannot say which card: only for a file already on one.
+            on_sd = files[file_id]['folder'] == 'SD card' or files[file_id]['folder'].startswith('SD card/')
+            if (folder == 'SD card' or folder.startswith('SD card/')) and not on_sd:
                 dropped += 1
                 continue
             if instruction is not None and not folder_named_by_user(folder, instruction):
@@ -266,9 +302,9 @@ def check_plan(raw, files, instruction=None):
             safe.append({'action': 'trash', 'id': file_id})
         seen.add(file_id)
 
-    if guessed:
-        # Never half a plan, and never a summary about a folder nobody named.
-        return {'summary': '', 'actions': [], 'guessed': guessed}, dropped
+    if guessed or mismatched:
+        # Never half a plan, and never a summary about a plan nobody asked for.
+        return {'summary': '', 'actions': [], 'guessed': guessed, 'mismatched': mismatched}, dropped
     return {'summary': summary, 'actions': safe}, dropped
 
 
@@ -286,7 +322,7 @@ Rules:
 - Use only ids from the list, each at most once, and at most {MAX_ACTIONS} actions. Never invent ids, files or paths.
 - The list is only part of the user's files, not everything on the phone. Describe the plan by what it covers ("This will send these screenshots to Trash"), never as "all" or "every" file. If more than {MAX_ACTIONS} files match, plan the first {MAX_ACTIONS} and say the rest can go in another plan.
 - A move folder is a full readable path starting with "Internal storage" or "SD card", like the folders in the list. Keep the folder names the user gave exactly as written, in any language. A new folder is fine: the app creates it.
-- You never choose a folder. A move needs a folder the user named in their instruction. If they did not name one ("move my WhatsApp videos"), return no actions and ask in the summary which folder to use. Every folder name in a move path must be one the user wrote.
+- You never choose a folder. A move needs a folder the user named in their instruction. If they did not name one ("move my WhatsApp videos"), return no actions and ask in the summary which folder to use. Every folder name in a move path must be one the user wrote, as a destination ("into Old", "a folder called Old"), not a word that only describes the files. A move to the bare top of a storage ("Internal storage" alone) names no folder and is never allowed.
 - Where a named folder goes: if the user says where ("in Pictures", "inside Download"), follow that. If they only give a folder name, put it at the top of the storage the files are on: "Internal storage/<name>", or "SD card/<name>" when every file is on the SD card. Never put it inside the files' own folders unless asked.
 - Every file in the list may be moved or sent to Trash, wherever it is now, including the WhatsApp and Telegram folders inside Android. Never move anything INTO the Android folder or any hidden folder.
 - Use only the action the user asked for. Asked to move: plan only "move". Asked to bin or delete: plan only "trash". Never swap one for the other, never add the other, and never send files to Trash because a move looks difficult. If you cannot do exactly what was asked, return no actions and say why in the summary. If it is not clear whether the user wants a move or Trash, return no actions and ask.
@@ -342,7 +378,8 @@ def ask_ai_plan(request):
         return Response({'error': 'AI unavailable. Try again.'}, status=502)
     # Counts only: file names never go into the server log.
     guessed = plan.pop('guessed', 0)
+    mismatched = plan.pop('mismatched', 0)
     print(f"ask-ai plan: {provider} offered {len(files)} files, planned {len(plan['actions'])}, "
-          f"dropped {dropped}, guessed {guessed}")
+          f"dropped {dropped}, guessed {guessed}, mismatched {mismatched}")
 
-    return Response({'plan': plan, 'dropped': dropped, 'guessed': guessed})
+    return Response({'plan': plan, 'dropped': dropped, 'guessed': guessed, 'mismatched': mismatched})
