@@ -14,6 +14,9 @@ What a plan can contain is decided here, not by the model:
 - a move goes to a folder written as a readable path that starts with a
   storage name the app uses ('Internal storage' or 'SD card'), made only of
   plain folder names: no '..', no hidden folders, no system areas.
+- every folder in a move must be one the user named as a destination, in
+  their own words (folder_named_by_user). One guessed folder and the whole
+  plan is thrown away, never half a plan. The app runs the same check.
 
 Anything that fails a check is dropped and counted, never repaired, so a
 confused or manipulated model can only ever produce a smaller plan.
@@ -21,6 +24,7 @@ confused or manipulated model can only ever produce a smaller plan.
 
 import json
 import re
+import unicodedata
 
 from django.conf import settings
 from rest_framework.decorators import api_view, permission_classes, throttle_classes
@@ -107,6 +111,83 @@ def clean_files(value):
     return files
 
 
+# The AI may never choose a folder. These match modules/aiPlan.ts in the app
+# word for word: change one, change both.
+# Hindi 'folder' is typed with the nukta joined or separate; accept both.
+_HI_FOLDER = ('\u092b\u093c\u094b\u0932\u094d\u0921\u0930', '\u095e\u094b\u0932\u094d\u0921\u0930',
+              '\u092b\u094b\u0932\u094d\u0921\u0930')
+# Words after which a destination comes: 'into Old', 'called Old'.
+_BEFORE_NAME = frozenset((
+    'into', 'to', 'in', 'inside', 'under', 'within', 'called', 'named', 'folder',
+    '\u0625\u0644\u0649', '\u0627\u0644\u0649', '\u0641\u064a', '\u062f\u0627\u062e\u0644',
+    '\u0645\u062c\u0644\u062f', '\u0628\u0627\u0633\u0645', '\u0627\u0633\u0645\u0647',
+) + _HI_FOLDER)
+# Words that follow a destination: 'the Old folder', 'Test4 folder me'.
+_AFTER_NAME = frozenset((
+    'folder', '\u092e\u0947\u0902', '\u092e\u0947', '\u0928\u093e\u092e', '\u0928\u093e\u092e\u0915',
+) + _HI_FOLDER)
+# Small words skipped between a destination and its marker: 'into a new Old'.
+_FILLER = frozenset((
+    'a', 'an', 'the', 'my', 'new', 'this', 'that',
+    '\u090f\u0915', '\u0928\u092f\u093e', '\u0928\u090f', '\u0928\u0908', '\u062c\u062f\u064a\u062f',
+))
+
+
+def _words(text):
+    """Lower-case words: letters, digits and accent marks; anything else splits."""
+    out, word = [], []
+    for ch in text.lower():
+        if unicodedata.category(ch)[0] in 'LNM':
+            word.append(ch)
+        elif word:
+            out.append(''.join(word))
+            word = []
+    if word:
+        out.append(''.join(word))
+    return out
+
+
+def _marker_or_filler(word):
+    return word in _BEFORE_NAME or word in _AFTER_NAME or word in _FILLER
+
+
+def folder_named_by_user(folder, instruction):
+    """True when every folder after the storage name is one the user named
+    as a destination: whole words only, sitting after 'into', 'to', 'called'...
+    or before 'folder', or straight after the folder above it. One pass to
+    index the words, then dict lookups: no loop inside a loop."""
+    said = _words(instruction or '')
+    segments = [_words(part) for part in folder.split('/')[1:] if part]
+    if not segments:
+        return False  # the bare top of storage names no folder
+    where = {}
+    for i, word in enumerate(said):
+        where.setdefault(word, []).append(i)
+    previous_ends = set()
+    for seg in segments:
+        if not seg or all(_marker_or_filler(w) for w in seg):
+            return False
+        ends = set()
+        for start in where.get(seg[0], ()):
+            if said[start:start + len(seg)] != seg:
+                continue
+            end = start + len(seg) - 1
+            before = start - 1
+            while before >= 0 and said[before] in _FILLER:
+                before -= 1
+            after = end + 1
+            while after < len(said) and said[after] in _FILLER:
+                after += 1
+            if ((before >= 0 and said[before] in _BEFORE_NAME)
+                    or (start - 1) in previous_ends
+                    or (after < len(said) and said[after] in _AFTER_NAME)):
+                ends.add(end)
+        if not ends:
+            return False
+        previous_ends = ends
+    return True
+
+
 def _plain(text):
     """No markdown, one paragraph's worth."""
     text = re.sub(r'[*_`#]+', '', text).strip()
@@ -141,8 +222,12 @@ def _flatten(data):
     return actions
 
 
-def check_plan(raw, files):
-    """The model's answer turned into a safe plan, plus how much was dropped."""
+def check_plan(raw, files, instruction=None):
+    """The model's answer turned into a safe plan, plus how much was dropped.
+
+    With the user's instruction, any move to a folder they did not name is a
+    guess: the plan comes back with no actions and 'guessed' set, so the app
+    tells them to name a folder instead of showing part of a plan."""
     text = _FENCE.sub('', (raw or '').strip())
     try:
         data = json.loads(text)
@@ -155,7 +240,7 @@ def check_plan(raw, files):
     summary = _plain(summary) if isinstance(summary, str) else ''
     actions = _flatten(data)
 
-    safe, seen, dropped = [], set(), 0
+    safe, seen, dropped, guessed = [], set(), 0, 0
     for action in actions:
         if len(safe) >= MAX_ACTIONS:
             dropped += 1
@@ -173,11 +258,17 @@ def check_plan(raw, files):
             if folder is None or folder == files[file_id]['folder']:
                 dropped += 1
                 continue
+            if instruction is not None and not folder_named_by_user(folder, instruction):
+                guessed += 1
+                continue
             safe.append({'action': 'move', 'id': file_id, 'folder': folder})
         else:
             safe.append({'action': 'trash', 'id': file_id})
         seen.add(file_id)
 
+    if guessed:
+        # Never half a plan, and never a summary about a folder nobody named.
+        return {'summary': '', 'actions': [], 'guessed': guessed}, dropped
     return {'summary': summary, 'actions': safe}, dropped
 
 
@@ -245,11 +336,13 @@ def ask_ai_plan(request):
         print(f'ask-ai plan: no model answered ({e})')
         return Response({'error': 'AI unavailable. Try again.'}, status=500)
 
-    plan, dropped = check_plan(raw, files)
+    plan, dropped = check_plan(raw, files, instruction)
     if plan is None:
         print(f'ask-ai plan: {provider} answered without a usable plan')
         return Response({'error': 'AI unavailable. Try again.'}, status=502)
     # Counts only: file names never go into the server log.
-    print(f"ask-ai plan: {provider} offered {len(files)} files, planned {len(plan['actions'])}, dropped {dropped}")
+    guessed = plan.pop('guessed', 0)
+    print(f"ask-ai plan: {provider} offered {len(files)} files, planned {len(plan['actions'])}, "
+          f"dropped {dropped}, guessed {guessed}")
 
-    return Response({'plan': plan, 'dropped': dropped})
+    return Response({'plan': plan, 'dropped': dropped, 'guessed': guessed})

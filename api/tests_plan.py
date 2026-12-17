@@ -4,7 +4,7 @@ from unittest import mock
 from django.test import TestCase, override_settings
 
 from . import tests as base
-from .plan import MAX_ACTIONS, check_plan, clean_folder
+from .plan import MAX_ACTIONS, check_plan, clean_folder, folder_named_by_user
 from .tests import KEY, worker_ok
 
 FILES = [
@@ -116,7 +116,7 @@ class PlanEndpointTests(PlanBase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {
             'plan': {'summary': 'This will move setup.apk to Trash.', 'actions': [{'action': 'trash', 'id': 'f2'}]},
-            'dropped': 0})
+            'dropped': 0, 'guessed': 0})
 
     @mock.patch('api.views.http_requests.post', return_value=plan_reply({'summary': 's', 'actions': []}))
     def test_files_are_data_in_the_user_message_with_ids(self, worker):
@@ -175,3 +175,80 @@ class PlanEndpointTests(PlanBase):
         self.plan({'instruction': 'x', 'files': files})
         user = worker.call_args.kwargs['json']['messages'][1]['content']
         self.assertEqual(user.count('</device_context>'), 1)
+
+
+class GuessedFolderTests(PlanBase):
+    """The AI may never choose a folder. Same cases as tests/aiPlan.test.mjs in the app."""
+
+    REFUSED = [
+        ('Internal storage/in', 'move my screenshots into Holiday'),
+        ('Internal storage/a', 'move my videos to a folder called Trip'),
+        ('Internal storage/Pictures', 'move my pictures into Adeeb'),
+        ('Internal storage/Old', 'move my old screenshots into Bold'),
+        ('Internal storage/documents', 'move my whatsapp documents into a folder called aaaa'),
+        ('Internal storage/a', 'move my whatsapp documents into a folder called aaaa'),
+        ('Internal storage/folder', 'move my whatsapp documents into a folder called aaaa'),
+        ('Internal storage/WhatsApp/aaaa', 'move my whatsapp documents into a folder called aaaa'),
+        ('Internal storage/Old/Pictures', 'move my old pictures into Bold'),
+        ('Internal storage/Pictures/Screenshots', 'move my screenshots to Pictures'),
+        ('Internal storage/WhatsApp videos', 'Move my whatsapp videos'),
+        ('Internal storage', 'Move my whatsapp videos'),
+        ('Internal storage/\u0648\u0627\u062a\u0633\u0627\u0628',
+         '\u0627\u0646\u0642\u0644 \u0645\u0633\u062a\u0646\u062f\u0627\u062a \u0648\u0627\u062a\u0633\u0627\u0628 '
+         '\u0625\u0644\u0649 \u0645\u062c\u0644\u062f \u0627\u0633\u0645\u0647 \u062a\u062c\u0631\u0628\u0629'),
+    ]
+    ALLOWED = [
+        ('Internal storage/Holiday', 'move my screenshots into Holiday'),
+        ('Internal storage/aaaa', 'move my whatsapp documents into a folder called aaaa'),
+        ('Internal storage/AAAA', 'Move my WhatsApp documents into a folder called aaaa.'),
+        ('Internal storage/Holiday 2024', 'put my photos in Holiday 2024'),
+        ('Internal storage/Old-Photos', 'move these into Old-Photos'),
+        ("Internal storage/Mum's photos", "move them to Mum's photos"),
+        ('Internal storage/Old', 'move my screenshots into the old folder'),
+        ('Internal storage/Pictures/Old', 'move my screenshots to Pictures/Old'),
+        ('Internal storage/Pictures/Old', 'move them into Old in pictures'),
+        ('Internal storage/\u062a\u062c\u0631\u0628\u0629',
+         '\u0627\u0646\u0642\u0644 \u0645\u0633\u062a\u0646\u062f\u0627\u062a \u0648\u0627\u062a\u0633\u0627\u0628 '
+         '\u0625\u0644\u0649 \u0645\u062c\u0644\u062f \u0627\u0633\u0645\u0647 \u062a\u062c\u0631\u0628\u0629'),
+        ('Internal storage/Test4', '\u092a\u0941\u0930\u093e\u0928\u0947 \u0938\u094d\u0915\u094d\u0930\u0940\u0928\u0936\u0949\u091f '
+         'Test4 \u092b\u093c\u094b\u0932\u094d\u0921\u0930 \u092e\u0947\u0902 \u092e\u0942\u0935 \u0915\u0930\u094b'),
+        ('Internal storage/Test4', '\u092a\u0941\u0930\u093e\u0928\u0947 \u0938\u094d\u0915\u094d\u0930\u0940\u0928\u0936\u0949\u091f '
+         'Test4 \u095e\u094b\u0932\u094d\u0921\u0930 \u092e\u0947\u0902 \u092e\u0942\u0935 \u0915\u0930\u094b'),
+    ]
+
+    def test_only_folders_named_as_a_destination_count(self):
+        for folder, instruction in self.REFUSED:
+            self.assertFalse(folder_named_by_user(folder, instruction), f'{folder} | {instruction}')
+        for folder, instruction in self.ALLOWED:
+            self.assertTrue(folder_named_by_user(folder, instruction), f'{folder} | {instruction}')
+
+    def test_long_instructions_stay_fast(self):
+        import time
+        long = 'move ' + 'old ' * 20000 + 'into a folder called aaaa'
+        start = time.monotonic()
+        self.assertFalse(folder_named_by_user('Internal storage/old', long))
+        self.assertTrue(folder_named_by_user('Internal storage/aaaa', long))
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_one_guess_throws_the_whole_plan_away(self):
+        raw = json.dumps({'summary': 'This will move 2 files to Download/in.', 'actions': [
+            {'action': 'move', 'id': 'f1', 'folder': 'Internal storage/aaaa'},
+            {'action': 'move', 'id': 'f2', 'folder': 'Internal storage/Download/in'},
+        ]})
+        plan, _ = check_plan(raw, KNOWN, 'move these into aaaa')
+        self.assertEqual(plan, {'summary': '', 'actions': [], 'guessed': 1})
+        ok, _ = check_plan(raw.replace('Download/in', 'aaaa'), KNOWN, 'move these into aaaa')
+        self.assertEqual(len(ok['actions']), 2)
+        self.assertNotIn('guessed', ok)
+
+    def test_trash_plans_need_no_folder(self):
+        plan, _ = check_plan(json.dumps({'summary': 's', 'trash': ['f2']}), KNOWN, 'bin the apk')
+        self.assertEqual(plan['actions'], [{'action': 'trash', 'id': 'f2'}])
+
+    @mock.patch('api.views.http_requests.post', return_value=plan_reply({'summary': 'Moving to Pictures.', 'actions': [
+        {'action': 'move', 'id': 'f1', 'folder': 'Internal storage/Pictures'}]}))
+    def test_endpoint_refuses_a_guessed_folder(self, worker):
+        response = PlanEndpointTests.plan(self, {
+            'instruction': 'move my pictures into Adeeb', 'files': FILES, 'language': 'en'})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'plan': {'summary': '', 'actions': []}, 'dropped': 0, 'guessed': 1})
