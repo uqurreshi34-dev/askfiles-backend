@@ -143,6 +143,9 @@ class PlanEndpointTests(PlanBase):
         self.assertIn('never as "all" or "every" file', system)
         self.assertIn('Never give a number of files', system)
         self.assertIn('"Internal storage/<name>"', system)
+        self.assertIn('Never swap one for the other', system)
+        self.assertIn('including the WhatsApp and Telegram folders inside Android', system)
+        self.assertNotIn('into or out of the Android folder', system)
 
     @mock.patch('api.views.http_requests.post', return_value=worker_ok('Sure, done!'))
     def test_an_answer_that_is_not_a_plan_is_an_error(self, worker):
