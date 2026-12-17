@@ -146,6 +146,9 @@ class PlanEndpointTests(PlanBase):
         self.assertIn('Never swap one for the other', system)
         self.assertIn('including the WhatsApp and Telegram folders inside Android', system)
         self.assertNotIn('into or out of the Android folder', system)
+        self.assertIn('You never choose a folder', system)
+        self.assertIn('Every folder name in a move path must be one the user wrote', system)
+        self.assertIn('not clear whether the user wants a move or Trash', system)
 
     @mock.patch('api.views.http_requests.post', return_value=worker_ok('Sure, done!'))
     def test_an_answer_that_is_not_a_plan_is_an_error(self, worker):
