@@ -148,6 +148,8 @@ class PlanEndpointTests(PlanBase):
         self.assertNotIn('into or out of the Android folder', system)
         self.assertIn('You never choose a folder', system)
         self.assertIn('Every folder name in a move path must be one the user wrote', system)
+        # 'the Holiday folder' is just a name: planned at the top, never a question.
+        self.assertIn('do not ask where it goes', system)
         self.assertIn('not clear whether the user wants a move or Trash', system)
 
     @mock.patch('api.views.http_requests.post', return_value=worker_ok('Sure, done!'))
