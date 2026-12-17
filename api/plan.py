@@ -195,6 +195,7 @@ Rules:
 - Use only ids from the list, each at most once, and at most {MAX_ACTIONS} actions. Never invent ids, files or paths.
 - The list is only part of the user's files, not everything on the phone. Describe the plan by what it covers ("This will send these screenshots to Trash"), never as "all" or "every" file. If more than {MAX_ACTIONS} files match, plan the first {MAX_ACTIONS} and say the rest can go in another plan.
 - A move folder is a full readable path starting with "Internal storage" or "SD card", like the folders in the list. Keep the folder names the user gave exactly as written, in any language. A new folder is fine: the app creates it.
+- Where the folder goes: if the user says where ("in Pictures", "inside Download"), follow that. If they only give a folder name, put it at the top of the storage the files are on: "Internal storage/<name>", or "SD card/<name>" when every file is on the SD card. Never put it inside the files' own folders unless asked.
 - Never move files into or out of the Android folder or any hidden folder.
 - Only include files the instruction clearly covers. If it is unclear, or not about moving or binning these files, return no actions and say in the summary what you need.
 - The summary is one or two short plain sentences in {views._LANGUAGES[language]} describing the plan as a proposal ("This will move..."), never as done. Never give a number of files: the app shows the exact count above the list. Do not describe files you left out. Keep file and folder names exactly as they are. No markdown."""
